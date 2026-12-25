@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Giriş</title>
+<style>
+.kilit{min-height:100vh;margin:0;display:grid;place-items:center;background:#f3f6f4;color:#16211c;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+.kilit form{width:min(360px,calc(100vw - 32px));box-sizing:border-box;background:#fff;border:1px solid #d5deda;border-radius:12px;padding:24px}
+.kilit h1{font-size:20px;margin:0 0 16px}
+.kilit label{display:block}
+.kilit input:not([type=checkbox]){width:100%;box-sizing:border-box;height:44px;margin-top:4px;padding:0 12px;font:inherit;border:1px solid #aebbb5;border-radius:9px}
+.kilit label+label{margin-top:12px}
+.kilit .hatirla{display:flex;gap:8px;align-items:center;margin:14px 0}
+.kilit button{width:100%;height:44px;border:0;border-radius:9px;background:#0b6b4f;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.kilit button:disabled{opacity:.6}
+.kilit :focus-visible{outline:3px solid #58a88c;outline-offset:1px}
+.kilit p{margin:12px 0 0;color:#a32020;min-height:1.45em}
+</style>
+</head>
+<body class="kilit">
+<form id="kilit">
+  <h1>Giriş</h1>
+  <label>Kullanıcı adı<input id="ad" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus></label>
+  <label>Şifre<input type="password" id="sifre" autocomplete="current-password" required></label>
+  <label class="hatirla"><input type="checkbox" id="hatirla"> Bu cihazda açık kalsın</label>
+  <button>Giriş yap</button>
+  <p role="alert" id="mesaj"></p>
+</form>
+<script>
+const TUR = 3000000, TUZ = 'xR52v7XXbvBtZsmsNdUQUo6G72Gt5F5D';
+const $ = id => document.getElementById(id);
+const bayt = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+// Türetilen anahtar dışa aktarılamaz biçimde tarayıcıda saklanır; şifrenin kendisi saklanmaz
+const depo = (kip, is) => new Promise((ok, ret) => {
+  const a = indexedDB.open('hgs-kilit', 1);
+  a.onupgradeneeded = () => a.result.createObjectStore('a');
+  a.onerror = () => ret(a.error);
+  a.onsuccess = () => { const r = is(a.result.transaction('a', kip).objectStore('a')); r.onsuccess = () => ok(r.result); r.onerror = () => ret(r.error); };
+});
+// scripts/sifre.mjs içindekilerle aynı olmalı
+const sadeAd = s => s.normalize('NFC').toLocaleLowerCase('tr').replace(/[ıçğöşü]/g, c => 'icgosu'['ıçğöşü'.indexOf(c)]).replace(/\s+/g, '');
+async function turet(ad, sifre) {
+  const tuz = new Uint8Array([...bayt(TUZ), ...new TextEncoder().encode(sadeAd(ad))]);
+  const h = await crypto.subtle.importKey('raw', new TextEncoder().encode(sifre.normalize('NFC').replace(/[\s\-–—]/g, '')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: tuz, iterations: TUR }, h, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+}
+const ac1 = (anahtar, b) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, anahtar, b.subarray(12));
+let indi;
+// paket.bin: 4 bayt başlık uzunluğu, her kullanıcı için sarılmış içerik anahtarı, şifreli site
+async function coz(anahtar) {
+  if (!indi) {
+    const r = await fetch('paket.bin', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('ag');
+    const b = new Uint8Array(await r.arrayBuffer()), n = new DataView(b.buffer).getUint32(0);
+    indi = { sarili: JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + n))), govde: b.subarray(4 + n) };
+  }
+  for (const w of indi.sarili) {
+    const x = await ac1(anahtar, bayt(w)).catch(() => null);
+    if (!x) continue;
+    const { k, ad } = JSON.parse(new TextDecoder().decode(x));
+    const acik = await ac1(await crypto.subtle.importKey('raw', bayt(k), 'AES-GCM', false, ['decrypt']), indi.govde);
+    return { ...await new Response(new Blob([acik]).stream().pipeThrough(new DecompressionStream('gzip'))).json(), ad: ad.trim() };
+  }
+  throw new Error('kimlik');
+}
+async function ac(p) {
+  globalThis.__veri = p.veri;
+  globalThis.__kullanici = p.ad;
+  globalThis.__cikis = async () => { try { await depo('readwrite', s => s.delete('k')); } finally { location.reload(); } };
+  document.head.querySelector('style').remove();
+  for (const c of p.css) document.head.append(Object.assign(document.createElement('style'), { textContent: c }));
+  document.title = p.baslik;
+  document.body.className = '';
+  document.body.innerHTML = p.govde;
+  const url = {};
+  for (const [ad, kod] of p.modul)
+    url[ad] = URL.createObjectURL(new Blob([kod.replace(/(['"])modul:([^'"]+)\1/g, (_, t, m) => t + url[m] + t)], { type: 'text/javascript' }));
+  await import(url[p.giris]);
+}
+$('kilit').addEventListener('submit', async e => {
+  e.preventDefault();
+  const dugme = e.target.querySelector('button');
+  dugme.disabled = true; $('mesaj').textContent = '';
+  let p;
+  try {
+    const k = await turet($('ad').value, $('sifre').value);
+    p = await coz(k);
+    if ($('hatirla').checked) await depo('readwrite', s => s.put(k, 'k')).catch(() => {});
+  } catch (h) {
+    $('mesaj').textContent = h.message === 'kimlik' ? 'Kullanıcı adı veya şifre yanlış.' : 'Sayfa yüklenemedi. Bağlantınızı kontrol edip yeniden deneyin.';
+    dugme.disabled = false; $('sifre').select();
+    return;
+  }
+  ac(p);
+});
+depo('readonly', s => s.get('k')).then(async k => {
+  if (!k) return;
+  const p = await coz(k).catch(h => h.message === 'kimlik' ? depo('readwrite', s => s.delete('k')).then(() => null) : null);
+  if (p) ac(p);
+}).catch(() => {});
+</script>
+</body>
+</html>
